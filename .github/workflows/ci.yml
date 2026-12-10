@@ -20,11 +20,13 @@ jobs:
       - name: Secret scan of templates and docs
         run: |
           python3 - <<'PY'
-          import sys, pathlib
+          import pathlib, subprocess, sys
           sys.path.insert(0, ".")
           from kbtool.secrets import scan_text
-          bad = [(str(p), n) for p in pathlib.Path(".").rglob("*") if p.is_file() and ".git/" not in str(p)
-                 and p.suffix in {".md", ".yml", ".json", ".py"} and "tests/" not in str(p)
-                 for _, n, sev in scan_text(p.read_text(errors="ignore"), pii=False) if sev == "error"]
+          # Scan only files tracked by git: the uv-created .venv holds third-party code.
+          tracked = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True, check=True).stdout.split("\0")
+          bad = [(p, n) for p in tracked if p and not p.startswith("tests/")
+                 and pathlib.Path(p).suffix in {".md", ".yml", ".json", ".py"}
+                 for _, n, sev in scan_text(pathlib.Path(p).read_text(errors="ignore"), pii=False) if sev == "error"]
           print(bad); sys.exit(1 if bad else 0)
           PY
