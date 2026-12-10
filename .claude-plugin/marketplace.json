@@ -1,0 +1,11 @@
+{
+  "name": "ai-kb-marketplace",
+  "owner": { "name": "Jared Bloomer" },
+  "plugins": [
+    {
+      "name": "ai-kb",
+      "source": "./",
+      "description": "Layered knowledge base with curator and librarian agents and gating hooks."
+    }
+  ]
+}

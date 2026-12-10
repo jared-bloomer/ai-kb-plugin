@@ -1,0 +1,30 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Lint
+        run: uv run --python 3.14 --with ruff ruff check .
+      - name: Tests (coverage gate 95%)
+        run: uv run --python 3.14 --with pytest --with pytest-cov python -m pytest
+      - name: Validate manifests
+        run: python3 -c "import json;[json.load(open(f)) for f in ('hooks/hooks.json','.claude-plugin/plugin.json','.claude-plugin/marketplace.json')]"
+      - name: Secret scan of templates and docs
+        run: |
+          python3 - <<'PY'
+          import sys, pathlib
+          sys.path.insert(0, ".")
+          from kbtool.secrets import scan_text
+          bad = [(str(p), n) for p in pathlib.Path(".").rglob("*") if p.is_file() and ".git/" not in str(p)
+                 and p.suffix in {".md", ".yml", ".json", ".py"} and "tests/" not in str(p)
+                 for _, n, sev in scan_text(p.read_text(errors="ignore"), pii=False) if sev == "error"]
+          print(bad); sys.exit(1 if bad else 0)
+          PY

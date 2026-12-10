@@ -1,0 +1,22 @@
+name: kb-ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: {{PLUGIN_REPO}}
+          ref: {{PLUGIN_REF}}
+          path: .plugin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Lint (schema, links, secrets, index freshness)
+        run: python .plugin/bin/kbtool --core-dir "$GITHUB_WORKSPACE" lint --layer core --strict

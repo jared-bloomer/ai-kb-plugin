@@ -1,0 +1,5 @@
+# Domain registry. Every document's `domains` entries must be declared here.
+# Example entry (remove this comment block when adding real ones):
+#   - {id: infrastructure, description: "IaC and platform"}
+#   - {id: terraform, description: "Terraform", parent: infrastructure}
+domains:
