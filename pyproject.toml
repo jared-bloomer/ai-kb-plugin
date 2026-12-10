@@ -1,6 +1,6 @@
 [project]
 name = "ai-kb-plugin"
-version = "0.1.0" # x-release-please-version
+version = "0.1.1" # x-release-please-version
 description = "Claude Code plugin: layered knowledge base tooling"
 requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"

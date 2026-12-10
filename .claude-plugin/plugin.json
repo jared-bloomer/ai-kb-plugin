@@ -1,9 +1,15 @@
 {
   "name": "ai-kb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Layered (core + personal) knowledge base with frontmatter domains and edges, indexing, curator and librarian agents, and gating hooks.",
-  "author": { "name": "Jared Bloomer" },
+  "author": {
+    "name": "Jared Bloomer"
+  },
   "repository": "https://github.com/Jared-Bloomer/ai-kb-plugin",
   "license": "AGPL-3.0-or-later",
-  "keywords": ["knowledge-base", "hooks", "agents"]
+  "keywords": [
+    "knowledge-base",
+    "hooks",
+    "agents"
+  ]
 }
