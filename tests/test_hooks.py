@@ -110,9 +110,80 @@ def test_bash_gate(kb):
 
 
 def test_bash_gate_home_relative_form(kb, monkeypatch, tmp_path):
-    monkeypatch.setattr(hooks.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     cfg = kb.cfg()
     assert pre(hooks.pre_bash(bash("rm ~/core/docs/x.md"), cfg)) == "deny"
+    assert hooks.pre_bash(bash("cat ~/core/docs/x.md"), cfg) is None
+
+
+def test_bash_gate_no_false_positives(kb):
+    cfg = kb.cfg()
+    c = str(kb.core)
+    allowed = [
+        f"CLAUDE_KB_CORE_DIR={c} python3 /x/bin/kbtool doctor 2>/dev/null",
+        f"export CLAUDE_KB_CORE_DIR={c}; python3 /x/bin/kbtool doctor 2>&1 | head -3",
+        f"cat {c}/docs/a.md > /tmp/out.txt",
+        f"echo hi > /dev/null && ls {c}",
+        f"git -C {c} status --short",
+        f"git -C {c} log --oneline",
+        f"sed s/a/b/ {c}/docs/a.md",
+        f"grep -rn foo {c}/docs 2>/dev/null | wc -l",
+        f"rm /tmp/scratch-file && ls {c}",
+        f"python3 /x/bin/kbtool --core-dir {c} reindex",
+        "cat <<'EOF'\nrm -rf nothing\nEOF",
+        f"rm {c}-plugin/scratch",   # sibling directory sharing a name prefix
+    ]
+    for cmd in allowed:
+        assert hooks.pre_bash(bash(cmd), cfg) is None, cmd
+
+
+def test_bash_gate_catches_variants(kb):
+    cfg = kb.cfg()
+    c = str(kb.core)
+    denied = [
+        f"cd {c} && rm docs/a.md",
+        f"cd {c}; git clean -fd",
+        f"echo x >> {c}/docs/a.md",
+        f"echo x 2> {c}/docs/a.md",
+        f"echo x &> {c}/docs/a.md",
+        f"cat f | tee {c}/docs/a.md",
+        f"ls\nrm {c}/docs/a.md",
+        f"sudo rm -rf {c}/docs",
+        f"FOO=1 rm {c}/docs/a.md",
+        f"git -C {c} reset --hard",
+        f"perl -pi -e s/a/b/ {c}/docs/a.md",
+        f"cp /tmp/x {c}/docs/a.md",
+        f"bash -c 'rm {c}/docs/a.md'",
+        f"ls && echo x > {c}/docs/b.md",
+    ]
+    for cmd in denied:
+        assert pre(hooks.pre_bash(bash(cmd), cfg)) == "deny", cmd
+    cwd_case = {"tool_name": "Bash", "cwd": c, "tool_input": {"command": "git clean -fd"}}
+    assert pre(hooks.pre_bash(cwd_case, cfg)) == "deny"
+    rel = {"tool_name": "Bash", "cwd": c, "tool_input": {"command": "rm docs/a.md"}}
+    assert pre(hooks.pre_bash(rel, cfg)) == "deny"
+    elsewhere = {"tool_name": "Bash", "cwd": "/tmp", "tool_input": {"command": "rm docs/a.md"}}
+    assert hooks.pre_bash(elsewhere, cfg) is None
+    opt = bash(f"rm --one-file-system --dir={c}/docs")
+    assert pre(hooks.pre_bash(opt, cfg)) == "deny"
+    assert hooks.pre_bash(bash(f"cd /tmp && rm x; ls {c}"), cfg) is None
+    assert hooks.pre_bash(bash("cd"), cfg) is None
+    assert pre(hooks.pre_bash(bash(f"cd ../.. && rm {c}/x"), cfg)) == "deny"
+
+
+def test_bash_gate_unparseable_falls_back_conservatively(kb):
+    cfg = kb.cfg()
+    c = str(kb.core)
+    assert pre(hooks.pre_bash(bash(f"rm {c}/docs/a.md 'unterminated"), cfg)) == "deny"
+    assert hooks.pre_bash(bash(f"ls {c} 'unterminated"), cfg) is None
+    assert hooks.pre_bash(bash("rm /tmp/x 'unterminated"), cfg) is None
+
+
+def test_bash_gate_curator_allowed_variants(kb):
+    cfg = kb.cfg()
+    c = str(kb.core)
+    assert hooks.pre_bash(bash(f"mkdir -p {c}/docs/new && touch {c}/docs/new/.gitkeep", "kb-curator"), cfg) is None
+    assert pre(hooks.pre_bash(bash(f"echo x > {c}/_index/index.jsonl", "kb-curator"), cfg)) == "deny"
 
 
 def test_post_write_reindexes_and_reports(kb):

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -123,26 +124,138 @@ def pre_write(payload: dict, cfg: Config) -> dict | None:
     return None
 
 
+_OPS = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")"}
+_REDIRECT_OUT = {">", ">>", ">|", "&>", "&>>"}
+_REDIRECT_IN = {"<", "<<", "<<<", "<&", "<>"}
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "nice"}
+_MUTATORS = {
+    "rm", "rmdir", "mv", "cp", "truncate", "shred", "dd", "chmod", "chown", "ln", "install", "tee",
+    "touch", "mkdir", "unlink", "rsync", "patch",
+}
+_GIT_MUTATING = {"clean", "reset", "restore", "rm", "mv"}
+_SHELLS = {"sh", "bash", "zsh", "eval"}
+
+
+def _lex(cmd: str) -> list[str]:
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    return list(lex)
+
+
+def _segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
+    """Split tokens into (words, redirect_targets) per simple command."""
+    segs: list[tuple[list[str], list[str]]] = []
+    words: list[str] = []
+    targets: list[str] = []
+    it = iter(tokens)
+    for tok in it:
+        if tok in _OPS:
+            if words or targets:
+                segs.append((words, targets))
+            words, targets = [], []
+        elif tok in _REDIRECT_OUT or tok == ">&":
+            nxt = next(it, "")
+            if tok == ">&" and (nxt.isdigit() or nxt == "-"):
+                continue  # fd duplication such as 2>&1
+            targets.append(nxt)
+        elif tok in _REDIRECT_IN:
+            next(it, None)
+        else:
+            words.append(tok)
+    if words or targets:
+        segs.append((words, targets))
+    return segs
+
+
+def _where(path: str, cwd: str, cfg: Config) -> tuple[Root, str] | None:
+    """Locate a command-line token inside a KB root, resolving ~, $VARS and relative paths."""
+    if path.startswith("-") and "=" in path:
+        path = path.split("=", 1)[1]
+    if not path or path.startswith("-"):
+        return None
+    full = os.path.expandvars(os.path.expanduser(path))
+    if not os.path.isabs(full):
+        full = os.path.join(cwd, full)
+    root = cfg.classify(full)
+    if root is None:
+        return None
+    return root, Path(os.path.realpath(full)).relative_to(root.path).as_posix()
+
+
+def _is_mutating(verb: str, words: list[str]) -> bool:
+    if verb in _MUTATORS:
+        return True
+    if verb in ("sed", "perl", "ruby"):
+        return any(
+            w.startswith("--in-place") or (w.startswith("-") and not w.startswith("--") and "i" in w[1:])
+            for w in words
+        )
+    if verb == "git":
+        sub = [w for w in words if not w.startswith("-")]
+        return bool(set(sub) & _GIT_MUTATING) or ("checkout" in sub and "--" in words)
+    return False
+
+
+def _root_forms(root: Root) -> set[str]:
+    home = os.path.realpath(os.path.expanduser("~"))
+    forms = {str(root.path)}
+    if str(root.path).startswith(home + os.sep):
+        forms.add("~" + str(root.path)[len(home):])
+    return forms
+
+
+def _bash_mutations(cmd: str, cwd: str, cfg: Config) -> list[tuple[Root, str]]:
+    """KB locations that ``cmd`` appears to modify (best effort)."""
+    try:
+        segments = _segments(_lex(cmd))
+    except ValueError:
+        if not DESTRUCTIVE.search(cmd):
+            return []
+        return [(r, "") for r in cfg.roots() if any(f in cmd for f in _root_forms(r))]
+    hits: list[tuple[Root, str]] = []
+    for words, targets in segments:
+        words = list(words)
+        while words and (_ENV_ASSIGN.match(words[0]) or words[0] in _WRAPPERS):
+            words.pop(0)
+        for t in targets:
+            if (loc := _where(t, cwd, cfg)) is not None:
+                hits.append(loc)
+        if not words:
+            continue
+        verb = os.path.basename(words[0])
+        args = words[1:]
+        if verb in ("cd", "pushd"):
+            if args:
+                cwd = os.path.abspath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(args[0]))))
+            continue
+        if verb in _SHELLS:
+            for a in args:
+                if " " in a and DESTRUCTIVE.search(a):
+                    hits += [(r, "") for r in cfg.roots() if any(f in a for f in _root_forms(r))]
+        if not _is_mutating(verb, args):
+            continue
+        found = [loc for a in args if (loc := _where(a, cwd, cfg)) is not None]
+        if not found and verb == "git" and (loc := _where(cwd, cwd, cfg)) is not None:
+            found = [loc]
+        hits += found
+    return hits
+
+
 def pre_bash(payload: dict, cfg: Config) -> dict | None:
     if payload.get("tool_name") != "Bash":
         return None
     cmd = (payload.get("tool_input") or {}).get("command")
-    if not isinstance(cmd, str) or not DESTRUCTIVE.search(cmd):
+    if not isinstance(cmd, str) or not cfg.roots():
         return None
-    home = str(Path.home())
-    for root in cfg.roots():
-        forms = {str(root.path)}
-        if str(root.path).startswith(home + os.sep):
-            forms.add("~" + str(root.path)[len(home):])
-        if not any(f in cmd for f in forms):
-            continue
+    for root, rel in _bash_mutations(cmd, payload.get("cwd") or os.getcwd(), cfg):
         if not root.writable:
             return _pre("deny", f"The {root.layer} KB is read-only; refusing a mutating shell command on it.")
         if cfg.write_gate == "off":
             continue
-        if "_index" in cmd:
+        if rel.split("/")[0] == "_index":
             return _pre("deny", "_index/ is generated; use `kbtool reindex`.")
-        if not is_curator(payload) and cfg.write_gate == "curator":
+        if cfg.write_gate == "curator" and not is_curator(payload):
             return _pre("deny", "Mutating shell commands on a KB are gated. Delegate to the kb-curator agent.")
     return None
 
